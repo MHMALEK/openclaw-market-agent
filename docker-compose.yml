@@ -1,0 +1,100 @@
+# Crypto/FX daily digest — OpenClaw gateway, isolated in Docker.
+# The image is pinned to the published GHCR build; nothing is installed on the host.
+#
+# Hardening choices for running on a work laptop:
+#   - the gateway port is published to 127.0.0.1 only (not reachable from the LAN)
+#   - NET_RAW / NET_ADMIN dropped, no-new-privileges enabled (matches upstream)
+#   - no host filesystem is mounted except this project's own state/skills dirs
+#   - the Docker socket is NOT mounted (agent sandboxing is intentionally off)
+
+services:
+  openclaw-gateway:
+    image: ${OPENCLAW_IMAGE:-ghcr.io/openclaw/openclaw:latest}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOME: /home/node
+      OPENCLAW_HOME: /home/node
+      TERM: xterm-256color
+      TZ: ${OPENCLAW_TZ:-Europe/Amsterdam}
+      # Pin container-side state/workspace/config paths so host .env values cannot
+      # leak in and cause mkdir EACCES on macOS hosts.
+      OPENCLAW_STATE_DIR: /home/node/.openclaw
+      OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.json
+      OPENCLAW_CONFIG_DIR: /home/node/.openclaw
+      OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
+      OPENCLAW_DISABLE_BONJOUR: ${OPENCLAW_DISABLE_BONJOUR:-1}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      # Asset selection for the digest skill.
+      CRYPTO_IDS: ${CRYPTO_IDS:-bitcoin,ethereum,solana}
+      CRYPTO_VS: ${CRYPTO_VS:-usd}
+      FX_BASE: ${FX_BASE:-EUR}
+      FX_SYMBOLS: ${FX_SYMBOLS:-USD,GBP,JPY}
+    volumes:
+      - ./state:/home/node/.openclaw
+      - ./auth-secrets:/home/node/.config/openclaw
+      # Project-tracked skill, mounted read-only so the agent cannot modify it.
+      - ./skills:/home/node/.openclaw/workspace/skills:ro
+    cap_drop:
+      - NET_RAW
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${OPENCLAW_GATEWAY_PORT:-18789}:18789"
+    init: true
+    restart: unless-stopped
+    command:
+      ["node", "dist/index.js", "gateway", "--bind", "lan", "--port", "18789"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:18789/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Post-start helper for CLI commands (cron add, config set, logs, message send).
+  # Shares the gateway's network namespace so it reaches the gateway over 127.0.0.1.
+  openclaw-cli:
+    image: ${OPENCLAW_IMAGE:-ghcr.io/openclaw/openclaw:latest}
+    network_mode: "service:openclaw-gateway"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOME: /home/node
+      OPENCLAW_HOME: /home/node
+      TERM: xterm-256color
+      TZ: ${OPENCLAW_TZ:-Europe/Amsterdam}
+      OPENCLAW_STATE_DIR: /home/node/.openclaw
+      OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.json
+      OPENCLAW_CONFIG_DIR: /home/node/.openclaw
+      OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
+      BROWSER: echo
+    volumes:
+      - ./state:/home/node/.openclaw
+      - ./auth-secrets:/home/node/.config/openclaw
+      - ./skills:/home/node/.openclaw/workspace/skills:ro
+    cap_drop:
+      - NET_RAW
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    stdin_open: true
+    tty: true
+    init: true
+    entrypoint: ["node", "dist/index.js"]
+    depends_on:
+      - openclaw-gateway
